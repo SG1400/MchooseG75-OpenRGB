@@ -1,0 +1,26 @@
+name: Build G75 wireless (Qt6 + hidapi-hotplug)
+on: workflow_dispatch
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get OpenRGB 1.1 sources
+        run: git clone --depth 1 --branch release_1.1 https://github.com/CalcProgrammer1/OpenRGB.git openrgb_src
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: 'win64_msvc2022_64'
+      - name: Use hidapi-hotplug
+        shell: bash
+        run: |
+          sed -i 's#hidapi-win/include#hidapi-hotplug-win/include#; s#hidapi-win/x64/hidapi.lib#hidapi-hotplug-win/x64/hidapi-hotplug.lib#' CMakeLists.txt
+      - name: Build
+        run: |
+          cmake -B build
+          cmake --build build --config Release --target OpenRGBMchoseG75WirelessPlugin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: G75-wireless-plugin
+          path: build/Release/OpenRGBMchoseG75WirelessPlugin.dll
