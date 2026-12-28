@@ -209,10 +209,10 @@ void MchoseG75Controller::SetLEDsDirect(const std::vector<RGBColor>& colors)
 void MchoseG75Controller::WorkerThreadLoop()
 {
     // Minimum safe interval between hardware writes to protect the MCU USB FIFO from crashing
-    // 35ms (~28 FPS) for wired, 150ms for multi-packet 2.4G wireless
+    // 35ms (~28 FPS) for wired, 1200ms for 2.4G wireless
     const auto min_interval = (mode == MCHOSE_G75_MODE_WIRED)
         ? std::chrono::milliseconds(35)
-        : std::chrono::milliseconds(150);
+        : std::chrono::milliseconds(1200); // saved-table write: keep 1.2 s apart
 
     auto last_send_time = std::chrono::steady_clock::now() - min_interval;
 
@@ -310,6 +310,15 @@ void MchoseG75Controller::SetLEDsDirectWireless(const std::vector<RGBColor>& col
     memset(raw_buffer, 0x00, sizeof(raw_buffer));
     PackPlanarRGB(colors, raw_buffer);
 
+    // Skip a frame identical to one acknowledged in the last 10 s
+    static std::vector<unsigned char> last_frame;
+    static std::chrono::steady_clock::time_point last_ok;
+    std::vector<unsigned char> frame(raw_buffer, raw_buffer + sizeof(raw_buffer));
+    if(frame == last_frame && std::chrono::steady_clock::now() - last_ok < std::chrono::seconds(10))
+    {
+        return;
+    }
+
     std::lock_guard<std::mutex> lock(dev_mutex);
     if(!dev)
     {
@@ -344,12 +353,44 @@ void MchoseG75Controller::SetLEDsDirectWireless(const std::vector<RGBColor>& col
         }
         packet[19] = static_cast<unsigned char>(checksum & 0xFF);
 
-        int written = hid_write(dev, packet, sizeof(packet));
-        if(written < 0)
+        // Wait for the receiver to acknowledge this chunk before sending the next
+        bool acked = false;
+        for(int attempt = 0; attempt < 3 && !acked && !stop_thread; ++attempt)
         {
-            ReconnectLocked();
-            break;
+            unsigned char reply[64];
+            for(int n = 0; n < 64 && hid_read_timeout(dev, reply, sizeof(reply), 0) > 0; ++n) {}
+
+            if(hid_write(dev, packet, sizeof(packet)) < 0)
+            {
+                ReconnectLocked();
+                return;
+            }
+
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(600);
+            while(!acked && !stop_thread && std::chrono::steady_clock::now() < deadline)
+            {
+                int got = hid_read_timeout(dev, reply, sizeof(reply), 50);
+                if(got < 0)
+                {
+                    break;
+                }
+                acked = got >= 4 && reply[0] == 0x13 && reply[1] == 0x02 &&
+                        reply[2] == MCHOSE_G75_WIRELESS_CHUNKS && reply[3] == chunk_idx;
+            }
+            if(!acked)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(60));
+            }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if(!acked)
+        {
+            return; // abandon the frame instead of flooding the receiver
+        }
+    }
+
+    if(!stop_thread)
+    {
+        last_frame = frame;
+        last_ok    = std::chrono::steady_clock::now();
     }
 }
