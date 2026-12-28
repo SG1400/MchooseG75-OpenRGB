@@ -19,8 +19,8 @@ jobs:
       - name: Build
         run: |
           cmake -B build
-          cmake --build build --config Release --target OpenRGBMchoseG75WirelessPlugin
+          cmake --build build --config Release --target OpenRGBMchoseG75WirelessPlugin OpenRGBMchoseG75WiredPlugin
       - uses: actions/upload-artifact@v4
         with:
-          name: G75-wireless-plugin
-          path: build/Release/OpenRGBMchoseG75WirelessPlugin.dll
+          name: G75-plugins
+          path: build/Release/*.dll
